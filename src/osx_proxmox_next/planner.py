@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -13,6 +14,7 @@ from .infrastructure import VmInfo, fetch_vm_info  # noqa: F401 (re-exported, ca
 from .script_renderer import (
     PICKER_TIMEOUT_INSTALLED,
     _APPLE_OSK,
+    OC_SCRATCH_DIRNAME,
     _build_oc_disk_script,
     _partprobe_retry_snippet,
 )
@@ -83,6 +85,17 @@ def _cpu_args(cpu: CpuInfo, override: str = "") -> str:
     return "-cpu host,kvm=on,vendor=GenuineIntel,+hypervisor,+invtsc,vmware-cpuid-freq=on"
 
 
+def _oc_scratch_path(macos: str, vmid: str) -> Path:
+    """Host-local path for the per-VM OpenCore boot disk, a build intermediate.
+
+    It lives in the tool's own folder under the system temp dir (TMPDIR is
+    honoured, like mktemp does in the bash installer), never next to the source
+    image: that can sit on slow, shared or read-only ISO storage. The import
+    step removes it again.
+    """
+    return Path(tempfile.gettempdir()) / OC_SCRATCH_DIRNAME / f"opencore-{macos}-vm{vmid}.img"
+
+
 def build_plan(config: VmConfig) -> list[PlanStep]:
     issues = validate_config(config)
     if issues:
@@ -94,7 +107,7 @@ def build_plan(config: VmConfig) -> list[PlanStep]:
     cache = Path(config.iso_dir or DEFAULT_ISO_DIR)
     opencore_path = cache / "opencore-osx-proxmox-vm.iso"
     recovery_source = cache / f"{config.macos}-recovery.img"
-    oc_disk = cache / f"opencore-{config.macos}-vm{vmid}.img"
+    oc_disk = _oc_scratch_path(config.macos, vmid)
     recovery_raw = cache / f"{config.macos}-recovery-vm{vmid}.img"
 
     macos_label = meta["label"]
@@ -128,7 +141,7 @@ def build_plan(config: VmConfig) -> list[PlanStep]:
         PlanStep("Stage authenticated recovery copy", ["cp", "--no-clobber", "--reflink=auto", "--",
                  str(recovery_source), str(recovery_raw)]),
         *_disk_steps(ctx, macos_label),
-        PlanStep("Remove imported staging copies", ["rm", "--", str(oc_disk), str(recovery_raw)]),
+        PlanStep("Remove imported staging copies", ["rm", "--", str(recovery_raw)]),
         *_boot_steps(config, vmid),
     ]
 
@@ -234,6 +247,8 @@ def _opencore_steps(ctx: _DiskBuildContext) -> list[PlanStep]:
             title="Import and attach OpenCore disk",
             argv=[
                 "bash", "-c",
+                f"OC_SCRATCH_DISK={shquote(str(ctx.oc_disk))}; "
+                "trap 'rm -f -- \"$OC_SCRATCH_DISK\"' EXIT; "
                 "set -o pipefail; if qm disk import --help >/dev/null 2>&1; then "
                 "IMPORT_CMD='qm disk import'; else IMPORT_CMD='qm importdisk'; fi && "
                 f'REF=$($IMPORT_CMD {shquote(ctx.vmid)} {shquote(str(ctx.oc_disk))} {shquote(ctx.config.storage)} 2>&1 | '
