@@ -382,14 +382,16 @@ def test_check_names_the_release_and_refuses_a_chip_the_release_dropped(tmp_path
     assert rep["devices"]["version"] == "0.9.0" and rep["verdict"][0] == "unsupported"
 
 
-def test_check_warns_with_the_release_for_an_untested_chip(tmp_path):
+def test_check_warns_with_the_release_for_an_untested_chip(tmp_path, monkeypatch):
+    monkeypatch.setenv("IGPU_DEVICES_OFFLINE", "1")
     igd(tmp_path, 0x9A49)
     rep = eng.check(str(tmp_path), FakeRun(REGS))
     assert rep["ok"] and all("Based on WhateverXe 0.8.0, could not check the newest release." in w for w in rep["warnings"])
     assert len(rep["warnings"]) == 2 and rep["devices"]["source"] == "fallback"
 
 
-def test_check_warns_about_the_fallback_even_for_the_tested_chip(tmp_path):
+def test_check_warns_about_the_fallback_even_for_the_tested_chip(tmp_path, monkeypatch):
+    monkeypatch.setenv("IGPU_DEVICES_OFFLINE", "1")
     igd(tmp_path)
     rep = eng.check(str(tmp_path), FakeRun(REGS))
     assert rep["ok"] and rep["warnings"] == ["The supported-chip list could not be checked against GitHub. "
