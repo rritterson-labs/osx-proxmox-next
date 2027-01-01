@@ -1222,3 +1222,17 @@ def test_oc_existing_scratch_is_preserved(tmp_path):
     result = subprocess.run(["bash", "-c", script], env=env, capture_output=True)
     assert result.returncode != 0
     assert disk.read_text() == "owned by another build"
+
+
+def test_oc_scratch_script_refuses_shared_directory(tmp_path):
+    import subprocess
+    from osx_proxmox_next.script_renderer import _build_oc_disk_script
+
+    dest = tmp_path / "scratch" / "boot.img"
+    dest.parent.mkdir()
+    dest.parent.chmod(0o777)
+    script = _build_oc_disk_script(tmp_path / "oc.iso", tmp_path / "rec.img", dest, "sequoia")
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "cannot use scratch folder" in result.stdout
+    assert not dest.exists()

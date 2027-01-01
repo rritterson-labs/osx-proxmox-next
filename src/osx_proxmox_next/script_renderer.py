@@ -268,7 +268,7 @@ def _loop_cleanup_script(opencore_path: Path, dest: Path) -> str:
         "OC_SRC=$(mktemp -d) && OC_DEST=$(mktemp -d) && export OC_SRC OC_DEST && "
         # Arm deletion only after exclusive creation. A concurrent build may own the file.
         '(set -C; : > "$OC_SCRATCH_DISK") || { rmdir -- "$OC_SRC" "$OC_DEST"; exit 1; }; '
-        "trap 'umount $OC_SRC 2>/dev/null; umount $OC_DEST 2>/dev/null; "
+        "trap 'umount \"$OC_SRC\" 2>/dev/null; umount \"$OC_DEST\" 2>/dev/null; "
         "[ -n \"$SRC_LOOP\" ] && losetup -d $SRC_LOOP 2>/dev/null; "
         "[ -n \"$DEST_LOOP\" ] && losetup -d $DEST_LOOP 2>/dev/null; "
         'rmdir -- "$OC_SRC" "$OC_DEST"; '
@@ -345,7 +345,8 @@ def _build_oc_disk_script(
     scratch = shquote(str(dest.parent))
     return (
         # Private scratch folder: refuse a symlink or a folder owned by someone else
-        f'{{ mkdir -p -m 700 {scratch} && [ -d {scratch} ] && [ ! -L {scratch} ] && [ -O {scratch} ] && [ "$(stat -c %a -- {scratch})" = 700 ] || '
+        f'{{ mkdir -p -m 700 {scratch} && [ -d {scratch} ] && [ ! -L {scratch} ] && [ -O {scratch} ] && '
+        f'[ "$(stat -c %a -- {scratch})" = 700 ] || '
         f'{{ echo "ERROR: cannot use scratch folder" {scratch}; exit 1; }}; }} && '
         # Fail early with a clear message instead of a losetup cascade
         f'{{ [ -f {shquote(str(opencore_path))} ] || {{ echo "ERROR: OpenCore ISO not '
