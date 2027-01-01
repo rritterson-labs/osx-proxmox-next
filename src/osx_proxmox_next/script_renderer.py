@@ -22,6 +22,10 @@ _APPLE_OSK = "ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc"
 
 _OC_DISK_SIZE_MB = 1024
 
+# Folder (under the system temp dir) that holds the per-VM OpenCore boot disk
+# while it is being built and imported. Host-local on purpose.
+OC_SCRATCH_DIRNAME = "osx-proxmox-next"
+
 # A macOS install reboots two or three times, and the picker lists the attached
 # recovery disk ahead of the installer. Any non-zero timeout therefore auto-boots
 # recovery on every reboot and the install silently never finishes. 0 disables
@@ -256,15 +260,19 @@ def _plist_patch_script(
 
 
 def _loop_cleanup_script(opencore_path: Path, dest: Path) -> str:
-    """Return bash snippet for loop device trap and stale cleanup."""
+    """Return bash snippet for cleanup of this build’s mounts, loops and scratch file."""
+    # One brace group: the inner ';' separators must not end the caller's '&&'
+    # chain, or a failed guard before it would not stop the build.
     return (
-        "SRC_LOOP=''; DEST_LOOP=''; "
+        f"{{ SRC_LOOP=''; DEST_LOOP=''; OC_BUILD_OK=''; OC_SCRATCH_DISK={shquote(str(dest))}; "
         "OC_SRC=$(mktemp -d) && OC_DEST=$(mktemp -d) && export OC_SRC OC_DEST && "
+        # Arm deletion only after exclusive creation. A concurrent build may own the file.
+        '(set -C; : > "$OC_SCRATCH_DISK") || { rmdir -- "$OC_SRC" "$OC_DEST"; exit 1; }; '
         "trap 'umount $OC_SRC 2>/dev/null; umount $OC_DEST 2>/dev/null; "
         "[ -n \"$SRC_LOOP\" ] && losetup -d $SRC_LOOP 2>/dev/null; "
         "[ -n \"$DEST_LOOP\" ] && losetup -d $DEST_LOOP 2>/dev/null; "
-        "rmdir $OC_SRC $OC_DEST' EXIT; "
-
+        'rmdir -- "$OC_SRC" "$OC_DEST"; '
+        '[ -n "$OC_BUILD_OK" ] || rm -f -- "$OC_SCRATCH_DISK"\' EXIT; } && '
     )
 
 
@@ -277,13 +285,13 @@ def _mount_source_oc_script(opencore_path: Path) -> str:
         f"{_partprobe_retry_snippet('SRC_LOOP')} && "
         # Probe misses are expected for GPT containers and non-FAT partitions.
         # Keep this selection in sync with the standalone bash installer.
-        "SRC_PART=''; "
+        "{ SRC_PART=''; "
         'for SRC_CANDIDATE in "$SRC_LOOP" "${SRC_LOOP}"p*; do '
         'if [ "$(blkid -s TYPE -o value "$SRC_CANDIDATE" 2>/dev/null || true)" = vfat ]; then '
         'SRC_PART="$SRC_CANDIDATE"; break; fi; done; '
         'if [ -n "$SRC_PART" ]; then mount -o ro,nodev,nosuid,noexec "$SRC_PART" "$OC_SRC"; '
         'else echo \'WARN: No vfat partition found on source ISO via blkid, trying raw mount\'; '
-        'mount -o ro,nodev,nosuid,noexec "$SRC_LOOP" "$OC_SRC"; fi && '
+        'mount -o ro,nodev,nosuid,noexec "$SRC_LOOP" "$OC_SRC"; fi; } && '
         "{ mountpoint -q $OC_SRC || { echo \"ERROR: $OC_SRC is not mounted. "
         "Hints: file $SRC_LOOP; blkid $SRC_LOOP; dmesg | tail -5\"; false; }; } && "
     )
@@ -293,7 +301,7 @@ def _format_dest_oc_script(dest: Path) -> str:
     """Return bash snippet to create, format, and mount the destination OpenCore disk."""
     qp = shquote(str(dest))
     return (
-        f'(set -C; : > {qp}) && truncate -s {_OC_DISK_SIZE_MB}M {qp} && '
+        f'truncate -s {_OC_DISK_SIZE_MB}M {qp} && '
         f'sgdisk -Z {qp} && '
         f'sgdisk -n 1:0:0 -t 1:EF00 -c 1:OPENCORE {qp} && '
         f'DEST_LOOP=$(losetup -fP --show {qp}) && '
@@ -334,7 +342,11 @@ def _build_oc_disk_script(
             'f=open(oc_dest+"/EFI/OC/config.plist","wb"); '
         ))
 
+    scratch = shquote(str(dest.parent))
     return (
+        # Private scratch folder: refuse a symlink or a folder owned by someone else
+        f'{{ mkdir -p -m 700 {scratch} && [ -d {scratch} ] && [ ! -L {scratch} ] && [ -O {scratch} ] && [ "$(stat -c %a -- {scratch})" = 700 ] || '
+        f'{{ echo "ERROR: cannot use scratch folder" {scratch}; exit 1; }}; }} && '
         # Fail early with a clear message instead of a losetup cascade
         f'{{ [ -f {shquote(str(opencore_path))} ] || {{ echo "ERROR: OpenCore ISO not '
         f'found: {shquote(str(opencore_path))}. Hint: osx-next-cli download --macos {macos}"; false; }}; }} && '
@@ -354,5 +366,5 @@ def _build_oc_disk_script(
         "echo Auxiliary > $OC_DEST/.contentVisibility && "
         # Cleanup mounts (lazy unmount fallback for busy mounts)
         "{ umount $OC_SRC || umount -l $OC_SRC; } && losetup -d $SRC_LOOP && "
-        "{ umount $OC_DEST || umount -l $OC_DEST; } && losetup -d $DEST_LOOP"
+        "{ umount $OC_DEST || umount -l $OC_DEST; } && losetup -d $DEST_LOOP && OC_BUILD_OK=1"
     )
