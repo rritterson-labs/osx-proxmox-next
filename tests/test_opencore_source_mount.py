@@ -26,7 +26,7 @@ def _source_mount_script(implementation: str) -> str:
         )
     # Device setup is unchanged; exercise the real probe, mount and validation.
     text = _mount_source_oc_script(Path("unused.iso"))
-    return text[text.index("SRC_PART="):].removesuffix(" && ")
+    return text[text.index("{ SRC_PART="):].removesuffix(" && ")
 
 
 @pytest.mark.parametrize("implementation", ["standalone", "rendered"])
